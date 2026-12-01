@@ -17,7 +17,7 @@ export const expenseInput = z.object({
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   paymentMethod: z.nativeEnum(PaymentMethod),
   description: z.string().min(2).max(500),
-  attachmentPath: z.string().max(300).nullish(),
+  attachmentPath: z.string().regex(/^[a-f0-9]{32}\.(pdf|png|jpg)$/).nullish(),
 });
 
 export async function saveExpense(input: z.infer<typeof expenseInput>, user: AuthUser, branchId: string, id?: string) {

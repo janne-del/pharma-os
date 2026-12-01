@@ -67,7 +67,7 @@ export async function authedRequest(user: AuthUser | null, method: string, url: 
   return new NextRequest(new URL(url, "http://localhost:3000"), { method, headers, body: body ? JSON.stringify(body) : undefined });
 }
 
-export async function call(handler: (req: NextRequest, ctx?: { params?: Promise<Record<string, string>> }) => Promise<Response>, req: NextRequest, params: Record<string, string> = {}) {
+export async function call(handler: (req: NextRequest, ctx: { params: Promise<any> }) => Promise<Response>, req: NextRequest, params: Record<string, string> = {}) {
   const res = await handler(req, { params: Promise.resolve(params) });
   const json = await res.json().catch(() => null);
   return { status: res.status, json };

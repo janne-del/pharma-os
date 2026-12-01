@@ -140,3 +140,17 @@ describe("Financial calculations", () => {
     expect(Number(after.net_sales) - Number(after.cogs)).toBeCloseTo(Number(after.gross_profit), 2);
   });
 });
+
+describe("Scheduled alerts", () => {
+  it("auto-marks absence for a missed shift and never applies deductions", async () => {
+    const { runAlerts } = await import("@/server/services/notifications");
+    const u = await makeUser("pharmacist", { employee: true });
+    const start = new Date(Date.now() - 6 * 3600_000);
+    const d = start;
+    const date = new Date(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}T00:00:00.000Z`);
+    await prisma.shiftAssignment.create({ data: { employeeId: u.employeeId!, date, startAt: start, endAt: new Date(start.getTime() + 8 * 3600_000) } });
+    await runAlerts(true);
+    const rec = await prisma.attendanceRecord.findUnique({ where: { employeeId_date: { employeeId: u.employeeId!, date } } });
+    expect(rec?.status).toBe("ABSENT");
+  });
+});

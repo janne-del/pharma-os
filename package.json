@@ -2,7 +2,7 @@
   "name": "pharma-os",
   "version": "1.0.0",
   "private": true,
-  "description": "PHARMA OS — Pharmacy Management System",
+  "description": "PHARMA OS \u2014 Pharmacy Management System",
   "scripts": {
     "dev": "next dev -p 3000",
     "build": "next build",
@@ -16,7 +16,9 @@
     "db:reset": "prisma migrate reset --force",
     "test": "vitest run",
     "backup": "tsx scripts/backup.ts",
-    "jobs": "tsx scripts/jobs.ts"
+    "jobs": "tsx scripts/jobs.ts",
+    "test:e2e": "node tests/e2e/pos-flow.e2e.cjs",
+    "i18n:keys": "node scripts/i18n-keys.mjs"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

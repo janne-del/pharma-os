@@ -67,12 +67,12 @@ export async function coverage(from: string, to: string) {
     _count: true,
   });
   const map = new Map(rows.map((r) => [`${r.templateId}|${r.date.toISOString().slice(0, 10)}`, r._count]));
-  const out: { date: string; templateId: string; template: string; staffed: number; required: number; understaffed: boolean }[] = [];
+  const out: { date: string; templateId: string; template: string; templateAr: string | null; staffed: number; required: number; understaffed: boolean }[] = [];
   for (let d = dateOnly(from); d <= dateOnly(to); d = new Date(d.getTime() + 86400_000)) {
     const ds = d.toISOString().slice(0, 10);
     for (const t of templates) {
       const staffed = map.get(`${t.id}|${ds}`) ?? 0;
-      out.push({ date: ds, templateId: t.id, template: t.name, staffed, required: t.minStaff, understaffed: staffed < t.minStaff });
+      out.push({ date: ds, templateId: t.id, template: t.name, templateAr: t.nameAr, staffed, required: t.minStaff, understaffed: staffed < t.minStaff });
     }
   }
   return out;

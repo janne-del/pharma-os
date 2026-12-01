@@ -24,7 +24,7 @@ export function translator(locale: Locale) {
   return (key: string, params?: Record<string, unknown>) => {
     let s = d[key] ?? flat.en[key] ?? key;
     if (params) for (const [k, v] of Object.entries(params)) s = s.replaceAll(`{${k}}`, String(v ?? ""));
-    return s;
+    return s.replace(/\s?\{[a-zA-Z_]+\}/g, "").trim();
   };
 }
 

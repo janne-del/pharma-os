@@ -80,5 +80,32 @@ export async function runAlerts(force = false) {
       created += await notifyPermission(prisma, "expiry.view", { category: "EXPIRY", titleKey: "notif.expired", params: { medicine: b.medicine.name, batch: b.batchNumber, qty: b.quantityAvailable }, link: "/expiry", priority: "CRITICAL", dedupeKey: `EXPD:${b.id}` });
     }
   }
+  // Supplier payment reminders: invoices older than (payment terms − reminder days) while a balance is still owed.
+  {
+    const due = await prisma.$queryRaw<{ id: string; name: string; balance: Prisma.Decimal; oldest: Date }[]>`
+      SELECT s.id, s.name, SUM(t.amount) AS balance, MIN(t.date) FILTER (WHERE t.type = 'INVOICE') AS oldest
+      FROM "Supplier" s JOIN "SupplierTransaction" t ON t."supplierId" = s.id
+      WHERE s.status = 'ACTIVE' GROUP BY s.id
+      HAVING SUM(t.amount) > 0 AND MIN(t.date) FILTER (WHERE t.type = 'INVOICE') <= now() - make_interval(days => GREATEST(s."paymentTermsDays" - ${settings.notifications.supplierPaymentReminderDays}::int, 0)::int)`;
+    for (const d of due) {
+      created += await notifyPermission(prisma, "suppliers.pay", { category: "SUPPLIER", titleKey: "notif.supplier_payment_due", params: { supplier: d.name, amount: Number(d.balance).toFixed(2) }, link: `/suppliers/${d.id}`, priority: "NORMAL", dedupeKey: `SUPDUE:${d.id}:${day}` });
+    }
+  }
+
+  // Auto-absence: a scheduled shift started more than `absenceAfterMinutes` ago with no attendance record.
+  const absenceMs = settings.employees.absenceAfterMinutes * 60_000;
+  if (absenceMs > 0) {
+    const missed = await prisma.shiftAssignment.findMany({
+      where: { status: "SCHEDULED", startAt: { lte: new Date(Date.now() - absenceMs), gte: addDays(today, -1) } },
+      include: { employee: { select: { fullName: true, status: true } } },
+    });
+    for (const s of missed) {
+      if (s.employee.status !== "ACTIVE") continue;
+      const exists = await prisma.attendanceRecord.findUnique({ where: { employeeId_date: { employeeId: s.employeeId, date: s.date } } });
+      if (exists) continue;
+      await prisma.attendanceRecord.create({ data: { employeeId: s.employeeId, date: s.date, status: "ABSENT", shiftAssignmentId: s.id, notes: "auto: no check-in" } }).catch(() => null);
+      created += await notifyPermission(prisma, "attendance.manage", { category: "ATTENDANCE", titleKey: "notif.absent", params: { employee: s.employee.fullName }, link: "/attendance", priority: "HIGH", dedupeKey: `ABS:${s.id}` });
+    }
+  }
   return { created, expiredMarked: expired.count };
 }

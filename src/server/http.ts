@@ -70,9 +70,9 @@ export function api<S extends ZodType | undefined = undefined>(
   opts: Opts<S>,
   fn: (ctx: Ctx<S extends ZodType ? z.infer<S> : undefined>) => Promise<unknown>,
 ) {
-  return async (req: NextRequest, route?: { params?: Promise<Record<string, string>> }) => {
+  return async (req: NextRequest, route: { params: Promise<any> }) => { // eslint-disable-line @typescript-eslint/no-explicit-any
     try {
-      const params = (route?.params ? await route.params : {}) ?? {};
+      const params: Record<string, string> = (route?.params ? await route.params : {}) ?? {};
       const resolved = await resolveSession(req.cookies.get(SESSION_COOKIE)?.value);
       if (!resolved && !opts.public) return fail(401, "unauthenticated");
       if (resolved && MUTATING.has(req.method)) {
