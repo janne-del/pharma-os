@@ -11,7 +11,7 @@ src/
   app/(auth)/…            login, forgot/reset password
   app/(app)/…             authenticated pages (one folder per module)
   app/print/…             server-rendered print views (receipt, A4 invoice, reports, payslip, PO, statements, cash report, barcodes)
-  app/api/…               91 REST endpoints, all wrapped by `api()` (auth, CSRF, RBAC, validation, errors)
+  app/api/…               93 REST endpoints, all wrapped by `api()` (auth, CSRF, RBAC, validation, errors)
   components/ui            design system (buttons, forms, tables, dialogs, drawers, toasts, charts, filters…)
   components/forms         reusable domain forms/dialogs
   server/                  auth, http wrapper, settings, audit, numbering, export, services/*
@@ -74,7 +74,7 @@ Effective permissions = role permissions + per-user grants − per-user revocati
 Pharmacy Manager, Pharmacist, Cashier, Inventory Manager, Accountant — all editable except Owner.
 
 ## Localization
-`src/i18n/{ar,en}.ts` — ~1,100 keys. Arabic is the default; `<html dir>` follows the user's preference. All UI text,
+`src/i18n/{ar,en}.ts` — ~1,280 keys per language. Arabic is the default; `<html dir>` follows the user's preference. All UI text,
 statuses, errors (by code), notifications (stored as key + params), report headers and exports are translated.
 `tests/i18n.test.ts` fails the build if a key used in code or any enum value lacks a translation in either language.
 

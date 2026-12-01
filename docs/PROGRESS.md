@@ -48,7 +48,7 @@ financial calculations (net sales, COGS, gross profit) · auto-absence · i18n c
 ## Database migrations
 | Migration | Content |
 |---|---|
-| `20261201013509_init` | Full schema (≈55 tables, enums, FKs, indexes) |
+| `20261201013509_init` | Full schema (50 tables, enums, FKs, indexes) |
 | `20261201013600_integrity_guards` | CHECK constraints, one-open-session index, pg_trgm search indexes, append-only triggers |
 | `…_receipt_payment_method` | Payment method on goods receipts |
 
