@@ -18,7 +18,9 @@
     "backup": "tsx scripts/backup.ts",
     "jobs": "tsx scripts/jobs.ts",
     "test:e2e": "node tests/e2e/pos-flow.e2e.cjs",
-    "i18n:keys": "node scripts/i18n-keys.mjs"
+    "i18n:keys": "node scripts/i18n-keys.mjs",
+    "postinstall": "prisma generate",
+    "vercel-build": "prisma migrate deploy && next build"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"
