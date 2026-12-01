@@ -20,7 +20,8 @@
     "test:e2e": "node tests/e2e/pos-flow.e2e.cjs",
     "i18n:keys": "node scripts/i18n-keys.mjs",
     "postinstall": "prisma generate",
-    "vercel-build": "prisma migrate deploy && tsx prisma/seed.ts && next build"
+    "vercel-build": "prisma migrate deploy && tsx prisma/seed.ts && tsx prisma/import-catalog.ts && next build",
+    "db:import-catalog": "tsx prisma/import-catalog.ts"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"
