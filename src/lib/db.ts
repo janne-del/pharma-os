@@ -1,0 +1,7 @@
+import { PrismaClient } from "@prisma/client";
+
+const g = globalThis as unknown as { prisma?: PrismaClient };
+export const prisma = g.prisma ?? new PrismaClient({ log: process.env.PRISMA_LOG ? ["query", "error"] : process.env.NODE_ENV === "test" ? [] : ["error"] });
+if (process.env.NODE_ENV !== "production") g.prisma = prisma;
+
+export type Tx = Omit<PrismaClient, "$connect" | "$disconnect" | "$on" | "$transaction" | "$use" | "$extends">;

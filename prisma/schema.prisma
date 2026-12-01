@@ -1,0 +1,1132 @@
+// PHARMA OS — relational schema
+// Money: Decimal(14,2). Unit costs: Decimal(14,4). Never Float for financial values.
+// Stock is batch-based: Batch.quantityAvailable is authoritative and every change
+// is mirrored by an InventoryMovement row (reconcilable).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ───────────────────────────── Organisation ─────────────────────────────
+
+model Branch {
+  id        String   @id @default(cuid())
+  code      String   @unique
+  name      String
+  nameAr    String?
+  address   String?
+  phone     String?
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  users          UserBranch[]
+  employees      Employee[]
+  batches        Batch[]
+  movements      InventoryMovement[]
+  sales          Sale[]
+  registers      CashRegister[]
+  purchaseOrders PurchaseOrder[]
+  receipts       GoodsReceipt[]
+  expenses       Expense[]
+  adjustments    StockAdjustment[]
+  returns        Return[]
+  transfersOut   StockTransfer[]     @relation("TransferFrom")
+  transfersIn    StockTransfer[]     @relation("TransferTo")
+}
+
+// ───────────────────────────── Auth / RBAC ─────────────────────────────
+
+enum UserStatus {
+  ACTIVE
+  INACTIVE
+  LOCKED
+}
+
+model User {
+  id                 String     @id @default(cuid())
+  username           String     @unique
+  email              String?    @unique
+  displayName        String
+  passwordHash       String
+  status             UserStatus @default(ACTIVE)
+  roleId             String
+  role               Role       @relation(fields: [roleId], references: [id])
+  employeeId         String?    @unique
+  employee           Employee?  @relation(fields: [employeeId], references: [id])
+  locale             String     @default("ar")
+  lastLoginAt        DateTime?
+  failedLoginCount   Int        @default(0)
+  lockedUntil        DateTime?
+  mustChangePassword Boolean    @default(false)
+  passwordChangedAt  DateTime?
+  mfaEnabled         Boolean    @default(false)
+  mfaSecret          String? // reserved for TOTP (architecture only)
+  allBranches        Boolean    @default(false)
+  profileImage       String?
+  createdAt          DateTime   @default(now())
+  updatedAt          DateTime   @updatedAt
+
+  sessions      Session[]
+  resetTokens   PasswordResetToken[]
+  permissions   UserPermission[]
+  branches      UserBranch[]
+  notifications Notification[]
+  auditLogs     AuditLog[]
+  heldCarts     HeldCart[]
+  sales         Sale[]               @relation("SaleCashier")
+}
+
+model UserBranch {
+  userId   String
+  branchId String
+  user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  branch   Branch @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@id([userId, branchId])
+}
+
+model Session {
+  id         String   @id @default(cuid())
+  tokenHash  String   @unique
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  branchId   String?
+  csrfToken  String
+  ip         String?
+  userAgent  String?
+  createdAt  DateTime @default(now())
+  lastSeenAt DateTime @default(now())
+  expiresAt  DateTime
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model PasswordResetToken {
+  id        String    @id @default(cuid())
+  tokenHash String    @unique
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+}
+
+model LoginAttempt {
+  id        String   @id @default(cuid())
+  username  String
+  ip        String?
+  success   Boolean
+  createdAt DateTime @default(now())
+
+  @@index([username, createdAt])
+  @@index([ip, createdAt])
+}
+
+model Role {
+  id                 String           @id @default(cuid())
+  key                String           @unique
+  name               String
+  nameAr             String
+  description        String?
+  isSystem           Boolean          @default(false)
+  maxDiscountPercent Decimal          @default(0) @db.Decimal(5, 2)
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+  users              User[]
+  permissions        RolePermission[]
+}
+
+model Permission {
+  key    String           @id // e.g. "sales.create"
+  module String
+  action String
+  roles  RolePermission[]
+  users  UserPermission[]
+}
+
+model RolePermission {
+  roleId        String
+  permissionKey String
+  role          Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission    Permission @relation(fields: [permissionKey], references: [key], onDelete: Cascade)
+
+  @@id([roleId, permissionKey])
+}
+
+// Per-user override: granted=true adds, granted=false revokes a role permission.
+model UserPermission {
+  userId        String
+  permissionKey String
+  granted       Boolean
+  user          User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  permission    Permission @relation(fields: [permissionKey], references: [key], onDelete: Cascade)
+
+  @@id([userId, permissionKey])
+}
+
+// ───────────────────────────── Employees ─────────────────────────────
+
+enum EmploymentStatus {
+  ACTIVE
+  ON_LEAVE
+  SUSPENDED
+  TERMINATED
+}
+
+enum SalaryPeriod {
+  MONTHLY
+  WEEKLY
+  DAILY
+}
+
+model Employee {
+  id               String           @id @default(cuid())
+  code             String           @unique
+  fullName         String
+  phone            String?
+  email            String?
+  address          String?
+  jobTitle         String
+  hireDate         DateTime         @db.Date
+  status           EmploymentStatus @default(ACTIVE)
+  baseSalary       Decimal          @default(0) @db.Decimal(14, 2)
+  salaryPeriod     SalaryPeriod     @default(MONTHLY)
+  emergencyContact String?
+  notes            String? // restricted: employees.notes permission
+  branchId         String?
+  branch           Branch?          @relation(fields: [branchId], references: [id])
+  defaultShiftId   String?
+  defaultShift     ShiftTemplate?   @relation(fields: [defaultShiftId], references: [id])
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+
+  user        User?
+  attendance  AttendanceRecord[]
+  shifts      ShiftAssignment[]
+  payrolls    PayrollRecord[]
+  swapTargets ShiftSwapRequest[] @relation("SwapTarget")
+
+  @@index([fullName])
+}
+
+enum AttendanceStatus {
+  PRESENT
+  LATE
+  ABSENT
+  ON_LEAVE
+  HALF_DAY
+}
+
+model AttendanceRecord {
+  id                String           @id @default(cuid())
+  employeeId        String
+  employee          Employee         @relation(fields: [employeeId], references: [id])
+  date              DateTime         @db.Date
+  checkIn           DateTime?
+  checkOut          DateTime?
+  breakMinutes      Int              @default(0)
+  shiftAssignmentId String?
+  shiftAssignment   ShiftAssignment? @relation(fields: [shiftAssignmentId], references: [id])
+  status            AttendanceStatus @default(PRESENT)
+  workedMinutes     Int              @default(0)
+  lateMinutes       Int              @default(0)
+  earlyLeaveMinutes Int              @default(0)
+  notes             String?
+  recordedById      String?
+  approvedById      String?
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+
+  corrections AttendanceCorrection[]
+
+  @@unique([employeeId, date])
+  @@index([date])
+}
+
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+model AttendanceCorrection {
+  id            String           @id @default(cuid())
+  attendanceId  String
+  attendance    AttendanceRecord @relation(fields: [attendanceId], references: [id])
+  requestedById String
+  approvedById  String?
+  status        ApprovalStatus   @default(PENDING)
+  reason        String
+  oldValues     Json
+  newValues     Json
+  decidedAt     DateTime?
+  createdAt     DateTime         @default(now())
+}
+
+model ShiftTemplate {
+  id           String            @id @default(cuid())
+  name         String
+  nameAr       String?
+  startTime    String // "HH:mm"
+  endTime      String // "HH:mm"; may be < startTime for overnight shifts
+  breakMinutes Int               @default(0)
+  minStaff     Int               @default(1)
+  color        String            @default("#047857")
+  isActive     Boolean           @default(true)
+  createdAt    DateTime          @default(now())
+  assignments  ShiftAssignment[]
+  employees    Employee[]
+}
+
+enum ShiftStatus {
+  SCHEDULED
+  COMPLETED
+  CANCELLED
+}
+
+model ShiftAssignment {
+  id           String             @id @default(cuid())
+  employeeId   String
+  employee     Employee           @relation(fields: [employeeId], references: [id])
+  templateId   String?
+  template     ShiftTemplate?     @relation(fields: [templateId], references: [id])
+  date         DateTime           @db.Date
+  startAt      DateTime
+  endAt        DateTime
+  status       ShiftStatus        @default(SCHEDULED)
+  notes        String?
+  createdById  String?
+  createdAt    DateTime           @default(now())
+  attendance   AttendanceRecord[]
+  swapRequests ShiftSwapRequest[]
+  cashSessions CashSession[]
+
+  @@index([employeeId, startAt])
+  @@index([date])
+}
+
+model ShiftSwapRequest {
+  id            String          @id @default(cuid())
+  assignmentId  String
+  assignment    ShiftAssignment @relation(fields: [assignmentId], references: [id])
+  toEmployeeId  String
+  toEmployee    Employee        @relation("SwapTarget", fields: [toEmployeeId], references: [id])
+  requestedById String
+  approvedById  String?
+  status        ApprovalStatus  @default(PENDING)
+  reason        String?
+  decidedAt     DateTime?
+  createdAt     DateTime        @default(now())
+}
+
+enum PayrollStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  PAID
+  CANCELLED
+}
+
+model PayrollRecord {
+  id            String              @id @default(cuid())
+  number        String              @unique
+  employeeId    String
+  employee      Employee            @relation(fields: [employeeId], references: [id])
+  periodStart   DateTime            @db.Date
+  periodEnd     DateTime            @db.Date
+  baseSalary    Decimal             @db.Decimal(14, 2)
+  bonuses       Decimal             @default(0) @db.Decimal(14, 2)
+  allowances    Decimal             @default(0) @db.Decimal(14, 2)
+  deductions    Decimal             @default(0) @db.Decimal(14, 2)
+  advances      Decimal             @default(0) @db.Decimal(14, 2)
+  netPay        Decimal             @db.Decimal(14, 2)
+  status        PayrollStatus       @default(DRAFT)
+  paymentDate   DateTime?
+  paymentMethod String?
+  notes         String?
+  createdById   String
+  approvedById  String?
+  approvedAt    DateTime?
+  createdAt     DateTime            @default(now())
+  updatedAt     DateTime            @updatedAt
+  adjustments   PayrollAdjustment[]
+
+  @@unique([employeeId, periodStart, periodEnd])
+}
+
+enum PayrollAdjustmentType {
+  BONUS
+  ALLOWANCE
+  DEDUCTION
+  ADVANCE
+}
+
+model PayrollAdjustment {
+  id          String                @id @default(cuid())
+  payrollId   String
+  payroll     PayrollRecord         @relation(fields: [payrollId], references: [id], onDelete: Cascade)
+  type        PayrollAdjustmentType
+  amount      Decimal               @db.Decimal(14, 2)
+  reason      String
+  createdById String
+  createdAt   DateTime              @default(now())
+}
+
+// ───────────────────────────── Catalog ─────────────────────────────
+
+model MedicineCategory {
+  id        String     @id @default(cuid())
+  name      String     @unique
+  nameAr    String
+  isActive  Boolean    @default(true)
+  createdAt DateTime   @default(now())
+  medicines Medicine[]
+}
+
+model Manufacturer {
+  id        String     @id @default(cuid())
+  name      String     @unique
+  country   String?
+  createdAt DateTime   @default(now())
+  medicines Medicine[]
+}
+
+enum MedicineStatus {
+  ACTIVE
+  ARCHIVED
+}
+
+model Medicine {
+  id                   String           @id @default(cuid())
+  sku                  String           @unique
+  barcode              String?          @unique
+  name                 String
+  nameAr               String?
+  brandName            String?
+  genericName          String?
+  categoryId           String
+  category             MedicineCategory @relation(fields: [categoryId], references: [id])
+  manufacturerId       String?
+  manufacturer         Manufacturer?    @relation(fields: [manufacturerId], references: [id])
+  strength             String?
+  dosageForm           String?
+  packageDescription   String?
+  unit                 String           @default("box")
+  purchasePrice        Decimal          @default(0) @db.Decimal(14, 4)
+  sellingPrice         Decimal          @db.Decimal(14, 2)
+  taxRate              Decimal          @default(0) @db.Decimal(5, 2)
+  minStock             Int              @default(0)
+  maxStock             Int?
+  reorderLevel         Int              @default(0)
+  storageNotes         String?
+  requiresPrescription Boolean          @default(false)
+  isControlled         Boolean          @default(false)
+  status               MedicineStatus   @default(ACTIVE)
+  imageUrl             String?
+  createdAt            DateTime         @default(now())
+  updatedAt            DateTime         @updatedAt
+
+  batches       Batch[]
+  priceHistory  MedicinePriceHistory[]
+  movements     InventoryMovement[]
+  saleItems     SaleItem[]
+  poItems       PurchaseOrderItem[]
+  receiptItems  GoodsReceiptItem[]
+  adjustments   StockAdjustment[]
+  transferItems StockTransferItem[]
+
+  @@index([name])
+  @@index([genericName])
+  @@index([brandName])
+  @@index([categoryId])
+  @@index([status])
+}
+
+model MedicinePriceHistory {
+  id               String   @id @default(cuid())
+  medicineId       String
+  medicine         Medicine @relation(fields: [medicineId], references: [id])
+  oldPurchasePrice Decimal  @db.Decimal(14, 4)
+  newPurchasePrice Decimal  @db.Decimal(14, 4)
+  oldSellingPrice  Decimal  @db.Decimal(14, 2)
+  newSellingPrice  Decimal  @db.Decimal(14, 2)
+  source           String // MANUAL | RECEIPT | IMPORT
+  changedById      String?
+  reason           String?
+  createdAt        DateTime @default(now())
+
+  @@index([medicineId, createdAt])
+}
+
+// ───────────────────────────── Inventory ─────────────────────────────
+
+enum BatchStatus {
+  ACTIVE
+  QUARANTINED
+  DAMAGED
+  RECALLED
+  EXPIRED
+  DEPLETED
+}
+
+model Batch {
+  id                String            @id @default(cuid())
+  branchId          String
+  branch            Branch            @relation(fields: [branchId], references: [id])
+  medicineId        String
+  medicine          Medicine          @relation(fields: [medicineId], references: [id])
+  batchNumber       String
+  supplierId        String?
+  supplier          Supplier?         @relation(fields: [supplierId], references: [id])
+  receiptItemId     String?           @unique
+  receiptItem       GoodsReceiptItem? @relation(fields: [receiptItemId], references: [id])
+  purchaseDate      DateTime?
+  expiryDate        DateTime          @db.Date
+  purchasePrice     Decimal           @db.Decimal(14, 4)
+  sellingPrice      Decimal?          @db.Decimal(14, 2)
+  quantityReceived  Int
+  quantityAvailable Int // CHECK (>= 0) enforced in migration
+  quantityReserved  Int               @default(0)
+  status            BatchStatus       @default(ACTIVE)
+  location          String?
+  notes             String?
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+
+  movements     InventoryMovement[]
+  saleItems     SaleItem[]
+  adjustments   StockAdjustment[]
+  returnItems   ReturnItem[]
+  transferItems StockTransferItem[]
+
+  @@unique([branchId, medicineId, batchNumber])
+  @@index([medicineId, status, expiryDate])
+  @@index([expiryDate])
+}
+
+enum MovementType {
+  PURCHASE_RECEIPT
+  SALE
+  SALE_VOID
+  RETURN
+  ADJUSTMENT
+  DAMAGE
+  EXPIRY_REMOVAL
+  TRANSFER_OUT
+  TRANSFER_IN
+  CORRECTION
+  SUPPLIER_RETURN
+  STATUS_CHANGE
+}
+
+model InventoryMovement {
+  id            String       @id @default(cuid())
+  branchId      String
+  branch        Branch       @relation(fields: [branchId], references: [id])
+  medicineId    String
+  medicine      Medicine     @relation(fields: [medicineId], references: [id])
+  batchId       String
+  batch         Batch        @relation(fields: [batchId], references: [id])
+  type          MovementType
+  quantity      Int // signed: + in, - out
+  previousQty   Int
+  newQty        Int
+  unitCost      Decimal      @db.Decimal(14, 4)
+  referenceType String?
+  referenceId   String?
+  userId        String?
+  approvedById  String?
+  notes         String?
+  createdAt     DateTime     @default(now())
+
+  @@index([batchId, createdAt])
+  @@index([medicineId, createdAt])
+  @@index([type, createdAt])
+  @@index([referenceType, referenceId])
+}
+
+enum AdjustmentType {
+  INCREASE
+  DECREASE
+  DAMAGE
+  EXPIRED
+  MISSING
+  CORRECTION
+}
+
+enum AdjustmentStatus {
+  PENDING
+  APPLIED
+  REJECTED
+}
+
+model StockAdjustment {
+  id            String           @id @default(cuid())
+  number        String           @unique
+  branchId      String
+  branch        Branch           @relation(fields: [branchId], references: [id])
+  batchId       String
+  batch         Batch            @relation(fields: [batchId], references: [id])
+  medicineId    String
+  medicine      Medicine         @relation(fields: [medicineId], references: [id])
+  type          AdjustmentType
+  quantity      Int // always positive; direction from type (CORRECTION uses signed delta in `delta`)
+  delta         Int // signed effect on stock
+  reason        String
+  status        AdjustmentStatus @default(PENDING)
+  requestedById String
+  approvedById  String?
+  decidedAt     DateTime?
+  createdAt     DateTime         @default(now())
+
+  @@index([status, createdAt])
+}
+
+enum TransferStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  DISPATCHED
+  PARTIALLY_RECEIVED
+  RECEIVED
+  CANCELLED
+}
+
+model StockTransfer {
+  id           String              @id @default(cuid())
+  number       String              @unique
+  fromBranchId String
+  fromBranch   Branch              @relation("TransferFrom", fields: [fromBranchId], references: [id])
+  toBranchId   String
+  toBranch     Branch              @relation("TransferTo", fields: [toBranchId], references: [id])
+  status       TransferStatus      @default(DRAFT)
+  notes        String?
+  createdById  String
+  approvedById String?
+  dispatchedAt DateTime?
+  receivedAt   DateTime?
+  createdAt    DateTime            @default(now())
+  updatedAt    DateTime            @updatedAt
+  items        StockTransferItem[]
+}
+
+model StockTransferItem {
+  id               String        @id @default(cuid())
+  transferId       String
+  transfer         StockTransfer @relation(fields: [transferId], references: [id], onDelete: Cascade)
+  medicineId       String
+  medicine         Medicine      @relation(fields: [medicineId], references: [id])
+  batchId          String
+  batch            Batch         @relation(fields: [batchId], references: [id])
+  quantity         Int
+  receivedQuantity Int           @default(0)
+  discrepancyNote  String?
+}
+
+// ───────────────────────────── Suppliers & Purchasing ─────────────────────────────
+
+enum RecordStatus {
+  ACTIVE
+  ARCHIVED
+}
+
+model Supplier {
+  id               String       @id @default(cuid())
+  code             String       @unique
+  name             String
+  companyName      String?
+  contactPerson    String?
+  phone            String?
+  email            String?
+  address          String?
+  notes            String?
+  paymentTermsDays Int          @default(30)
+  status           RecordStatus @default(ACTIVE)
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+
+  transactions   SupplierTransaction[]
+  purchaseOrders PurchaseOrder[]
+  receipts       GoodsReceipt[]
+  batches        Batch[]
+
+  @@index([name])
+}
+
+enum SupplierTxnType {
+  INVOICE // increases what we owe
+  PAYMENT // decreases
+  RETURN // decreases (credit note)
+  ADJUSTMENT // signed
+}
+
+// Ledger: balance = SUM(amount). Positive = we owe the supplier.
+model SupplierTransaction {
+  id            String          @id @default(cuid())
+  supplierId    String
+  supplier      Supplier        @relation(fields: [supplierId], references: [id])
+  type          SupplierTxnType
+  amount        Decimal         @db.Decimal(14, 2) // signed
+  method        String?
+  reference     String?
+  referenceType String?
+  referenceId   String?
+  notes         String?
+  createdById   String
+  date          DateTime        @default(now())
+  createdAt     DateTime        @default(now())
+
+  @@index([supplierId, date])
+}
+
+enum POStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  SENT
+  PARTIALLY_RECEIVED
+  RECEIVED
+  CANCELLED
+}
+
+model PurchaseOrder {
+  id           String              @id @default(cuid())
+  number       String              @unique
+  branchId     String
+  branch       Branch              @relation(fields: [branchId], references: [id])
+  supplierId   String
+  supplier     Supplier            @relation(fields: [supplierId], references: [id])
+  status       POStatus            @default(DRAFT)
+  expectedDate DateTime?           @db.Date
+  notes        String?
+  total        Decimal             @default(0) @db.Decimal(14, 2)
+  createdById  String
+  approvedById String?
+  approvedAt   DateTime?
+  sentAt       DateTime?
+  createdAt    DateTime            @default(now())
+  updatedAt    DateTime            @updatedAt
+  items        PurchaseOrderItem[]
+  receipts     GoodsReceipt[]
+
+  @@index([status, createdAt])
+}
+
+model PurchaseOrderItem {
+  id                String             @id @default(cuid())
+  purchaseOrderId   String
+  purchaseOrder     PurchaseOrder      @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  medicineId        String
+  medicine          Medicine           @relation(fields: [medicineId], references: [id])
+  quantity          Int
+  receivedQuantity  Int                @default(0)
+  estimatedUnitCost Decimal            @db.Decimal(14, 4)
+  receiptItems      GoodsReceiptItem[]
+}
+
+enum ReceiptStatus {
+  DRAFT
+  CONFIRMED
+  CANCELLED
+}
+
+model GoodsReceipt {
+  id                String             @id @default(cuid())
+  number            String             @unique
+  branchId          String
+  branch            Branch             @relation(fields: [branchId], references: [id])
+  purchaseOrderId   String?
+  purchaseOrder     PurchaseOrder?     @relation(fields: [purchaseOrderId], references: [id])
+  supplierId        String
+  supplier          Supplier           @relation(fields: [supplierId], references: [id])
+  supplierInvoiceNo String?
+  status            ReceiptStatus      @default(DRAFT)
+  totalCost         Decimal            @default(0) @db.Decimal(14, 2)
+  paidAmount        Decimal            @default(0) @db.Decimal(14, 2)
+  paymentMethod     PaymentMethod?
+  notes             String?
+  receivedById      String
+  confirmedById     String?
+  receivedAt        DateTime           @default(now())
+  confirmedAt       DateTime?
+  items             GoodsReceiptItem[]
+
+  @@index([supplierId, receivedAt])
+}
+
+model GoodsReceiptItem {
+  id              String             @id @default(cuid())
+  receiptId       String
+  receipt         GoodsReceipt       @relation(fields: [receiptId], references: [id], onDelete: Cascade)
+  poItemId        String?
+  poItem          PurchaseOrderItem? @relation(fields: [poItemId], references: [id])
+  medicineId      String
+  medicine        Medicine           @relation(fields: [medicineId], references: [id])
+  batchNumber     String
+  expiryDate      DateTime           @db.Date
+  quantity        Int // accepted, saleable units
+  damagedQuantity Int                @default(0)
+  unitCost        Decimal            @db.Decimal(14, 4)
+  sellingPrice    Decimal?           @db.Decimal(14, 2)
+  discrepancyNote String?
+  batch           Batch?
+}
+
+// ───────────────────────────── Sales ─────────────────────────────
+
+model Customer {
+  id        String   @id @default(cuid())
+  name      String
+  phone     String?  @unique
+  email     String?
+  notes     String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  sales     Sale[]
+}
+
+enum SaleStatus {
+  COMPLETED
+  PARTIALLY_RETURNED
+  RETURNED
+  VOIDED
+}
+
+model Sale {
+  id                   String       @id @default(cuid())
+  invoiceNumber        String       @unique
+  clientRequestId      String       @unique // idempotency key: prevents duplicate submissions
+  branchId             String
+  branch               Branch       @relation(fields: [branchId], references: [id])
+  cashSessionId        String?
+  cashSession          CashSession? @relation(fields: [cashSessionId], references: [id])
+  customerId           String?
+  customer             Customer?    @relation(fields: [customerId], references: [id])
+  cashierId            String
+  cashier              User         @relation("SaleCashier", fields: [cashierId], references: [id])
+  status               SaleStatus   @default(COMPLETED)
+  subtotal             Decimal      @db.Decimal(14, 2) // gross (qty × price)
+  discountTotal        Decimal      @default(0) @db.Decimal(14, 2)
+  taxTotal             Decimal      @default(0) @db.Decimal(14, 2)
+  total                Decimal      @db.Decimal(14, 2) // net payable
+  costTotal            Decimal      @db.Decimal(14, 2) // COGS from batch costs
+  paidTotal            Decimal      @db.Decimal(14, 2)
+  changeDue            Decimal      @default(0) @db.Decimal(14, 2)
+  discountReason       String?
+  discountApprovedById String?
+  notes                String?
+  voidedAt             DateTime?
+  voidedById           String?
+  voidReason           String?
+  createdAt            DateTime     @default(now())
+
+  items    SaleItem[]
+  payments SalePayment[]
+  returns  Return[]
+
+  @@index([createdAt])
+  @@index([cashierId, createdAt])
+  @@index([status])
+}
+
+model SaleItem {
+  id               String       @id @default(cuid())
+  saleId           String
+  sale             Sale         @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  medicineId       String
+  medicine         Medicine     @relation(fields: [medicineId], references: [id])
+  batchId          String
+  batch            Batch        @relation(fields: [batchId], references: [id])
+  quantity         Int
+  unitPrice        Decimal      @db.Decimal(14, 2)
+  discount         Decimal      @default(0) @db.Decimal(14, 2) // line discount amount
+  taxAmount        Decimal      @default(0) @db.Decimal(14, 2)
+  lineTotal        Decimal      @db.Decimal(14, 2)
+  unitCost         Decimal      @db.Decimal(14, 4)
+  returnedQuantity Int          @default(0)
+  prescriptionRef  String?
+  returnItems      ReturnItem[]
+
+  @@index([medicineId])
+  @@index([batchId])
+}
+
+enum PaymentMethod {
+  CASH
+  CARD
+  WALLET
+  BANK_TRANSFER
+  OTHER
+}
+
+model SalePayment {
+  id        String        @id @default(cuid())
+  saleId    String
+  sale      Sale          @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  method    PaymentMethod
+  amount    Decimal       @db.Decimal(14, 2)
+  reference String?
+}
+
+model HeldCart {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  branchId  String
+  label     String
+  payload   Json
+  createdAt DateTime @default(now())
+}
+
+enum ReturnStatus {
+  PENDING
+  COMPLETED
+  REJECTED
+}
+
+enum ItemCondition {
+  SALEABLE
+  OPENED
+  DAMAGED
+  EXPIRED
+}
+
+model Return {
+  id            String        @id @default(cuid())
+  number        String        @unique
+  saleId        String
+  sale          Sale          @relation(fields: [saleId], references: [id])
+  branchId      String
+  branch        Branch        @relation(fields: [branchId], references: [id])
+  status        ReturnStatus  @default(COMPLETED)
+  refundAmount  Decimal       @db.Decimal(14, 2)
+  refundMethod  PaymentMethod
+  reason        String
+  processedById String
+  approvedById  String?
+  cashSessionId String?
+  createdAt     DateTime      @default(now())
+  items         ReturnItem[]
+
+  @@index([createdAt])
+}
+
+model ReturnItem {
+  id           String        @id @default(cuid())
+  returnId     String
+  ret          Return        @relation(fields: [returnId], references: [id], onDelete: Cascade)
+  saleItemId   String
+  saleItem     SaleItem      @relation(fields: [saleItemId], references: [id])
+  batchId      String
+  batch        Batch         @relation(fields: [batchId], references: [id])
+  quantity     Int
+  refundAmount Decimal       @db.Decimal(14, 2)
+  condition    ItemCondition
+  restocked    Boolean
+}
+
+// ───────────────────────────── Cash & Finance ─────────────────────────────
+
+model CashRegister {
+  id        String        @id @default(cuid())
+  name      String
+  branchId  String
+  branch    Branch        @relation(fields: [branchId], references: [id])
+  isActive  Boolean       @default(true)
+  createdAt DateTime      @default(now())
+  sessions  CashSession[]
+
+  @@unique([branchId, name])
+}
+
+enum CashSessionStatus {
+  OPEN
+  CLOSED // awaiting review if discrepancy
+  REVIEWED
+}
+
+model CashSession {
+  id                String            @id @default(cuid())
+  number            String            @unique
+  registerId        String
+  register          CashRegister      @relation(fields: [registerId], references: [id])
+  shiftAssignmentId String?
+  shiftAssignment   ShiftAssignment?  @relation(fields: [shiftAssignmentId], references: [id])
+  status            CashSessionStatus @default(OPEN)
+  openingBalance    Decimal           @db.Decimal(14, 2)
+  expectedBalance   Decimal?          @db.Decimal(14, 2)
+  countedBalance    Decimal?          @db.Decimal(14, 2)
+  difference        Decimal?          @db.Decimal(14, 2)
+  openedById        String
+  closedById        String?
+  reviewedById      String?
+  openedAt          DateTime          @default(now())
+  closedAt          DateTime?
+  reviewedAt        DateTime?
+  notes             String?
+  transactions      CashTransaction[]
+  sales             Sale[]
+
+  @@index([registerId, status])
+}
+
+enum CashTxnType {
+  OPENING
+  SALE
+  REFUND
+  EXPENSE
+  DEPOSIT
+  WITHDRAWAL
+  SUPPLIER_PAYMENT
+  PAYROLL
+}
+
+// Every cash-drawer effect. amount is signed (+ into drawer, - out of drawer).
+// Non-cash payments are also recorded with method != CASH for reporting; only CASH affects drawer.
+model CashTransaction {
+  id            String        @id @default(cuid())
+  sessionId     String
+  session       CashSession   @relation(fields: [sessionId], references: [id])
+  type          CashTxnType
+  method        PaymentMethod @default(CASH)
+  amount        Decimal       @db.Decimal(14, 2)
+  referenceType String?
+  referenceId   String?
+  notes         String?
+  userId        String
+  approvedById  String?
+  createdAt     DateTime      @default(now())
+
+  @@index([sessionId])
+  @@index([type, createdAt])
+}
+
+model ExpenseCategory {
+  id       String    @id @default(cuid())
+  key      String    @unique
+  name     String
+  nameAr   String
+  isActive Boolean   @default(true)
+  expenses Expense[]
+}
+
+enum ExpenseStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  PAID
+  REJECTED
+}
+
+model Expense {
+  id             String          @id @default(cuid())
+  number         String          @unique
+  branchId       String
+  branch         Branch          @relation(fields: [branchId], references: [id])
+  categoryId     String
+  category       ExpenseCategory @relation(fields: [categoryId], references: [id])
+  amount         Decimal         @db.Decimal(14, 2)
+  date           DateTime        @db.Date
+  paymentMethod  PaymentMethod   @default(CASH)
+  description    String
+  attachmentPath String?
+  status         ExpenseStatus   @default(DRAFT)
+  createdById    String
+  approvedById   String?
+  approvedAt     DateTime?
+  paidAt         DateTime?
+  rejectReason   String?
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  @@index([date])
+  @@index([status])
+}
+
+// ───────────────────────────── System ─────────────────────────────
+
+enum NotificationPriority {
+  LOW
+  NORMAL
+  HIGH
+  CRITICAL
+}
+
+model Notification {
+  id        String               @id @default(cuid())
+  userId    String
+  user      User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  category  String // LOW_STOCK, EXPIRY, APPROVAL, CASH, PURCHASE, ATTENDANCE, SHIFT, SYSTEM, SUPPLIER
+  priority  NotificationPriority @default(NORMAL)
+  titleKey  String // i18n key
+  params    Json?
+  link      String?
+  dedupeKey String?
+  readAt    DateTime?
+  createdAt DateTime             @default(now())
+
+  @@unique([userId, dedupeKey])
+  @@index([userId, readAt, createdAt])
+}
+
+// Append-only. UPDATE/DELETE blocked by a database trigger (see migration).
+model AuditLog {
+  id           String   @id @default(cuid())
+  userId       String?
+  user         User?    @relation(fields: [userId], references: [id])
+  action       String // e.g. SALE_CREATE, LOGIN_FAILED
+  entityType   String?
+  entityId     String?
+  description  String?
+  before       Json?
+  after        Json?
+  metadata     Json?
+  approvedById String?
+  ip           String?
+  branchId     String?
+  createdAt    DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([userId, createdAt])
+  @@index([entityType, entityId])
+  @@index([action, createdAt])
+}
+
+model Setting {
+  key         String   @id
+  value       Json
+  updatedById String?
+  updatedAt   DateTime @updatedAt
+}
+
+// Gap-free document numbering, incremented with row lock inside transactions.
+model Counter {
+  key   String @id
+  value Int    @default(0)
+}
+
+enum BackupStatus {
+  RUNNING
+  SUCCESS
+  FAILED
+}
+
+model BackupRecord {
+  id          String       @id @default(cuid())
+  fileName    String
+  sizeBytes   BigInt?
+  checksum    String?
+  status      BackupStatus @default(RUNNING)
+  trigger     String // MANUAL | SCHEDULED
+  error       String?
+  createdById String?
+  startedAt   DateTime     @default(now())
+  finishedAt  DateTime?
+}
